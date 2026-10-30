@@ -1,0 +1,125 @@
+name: Build and publish custom SillyTavern
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [release]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghcr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.repository == 'dhanweb/SillyTavern'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set image coordinates
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "tag=$image:sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build image on GitHub
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ steps.image.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0
+          cache-from: type=gha,scope=sillytavern-amd64
+          cache-to: type=gha,mode=max,scope=sillytavern-amd64
+
+      - name: Smoke test isolated container
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name sillytavern-ci --user 1000:1000 \
+            -e SILLYTAVERN_HEARTBEATINTERVAL=5 "$IMAGE_TAG"
+          for attempt in $(seq 1 60); do
+            if docker exec sillytavern-ci node --input-type=module -e \
+              'const r = await fetch("http://127.0.0.1:8000/"); if (!r.ok) process.exit(1)' \
+              && docker exec sillytavern-ci node src/healthcheck.js; then
+              echo 'HTTP and heartbeat checks passed as UID 1000.'
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 100 sillytavern-ci
+          exit 1
+
+      - name: Publish tested image
+        id: publish
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          docker push "$IMAGE_TAG"
+          docker tag "$IMAGE_TAG" "$IMAGE_NAME:latest"
+          docker push "$IMAGE_NAME:latest"
+          digest=$(docker image inspect "$IMAGE_TAG" --format '{{index .RepoDigests 0}}')
+          echo "reference=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Verify fresh registry pull
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+          IMAGE_REFERENCE: ${{ steps.publish.outputs.reference }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker rm -f sillytavern-ci
+          docker image rm "$IMAGE_TAG" "$IMAGE_NAME:latest"
+          docker pull "$IMAGE_REFERENCE"
+          docker image inspect "$IMAGE_REFERENCE" --format '{{.Os}}/{{.Architecture}}'
+          {
+            echo '## Tested image published to GHCR'
+            echo "Commit: $GITHUB_SHA"
+            echo "Image tag: $IMAGE_TAG"
+            echo "Deploy by digest: $IMAGE_REFERENCE"
+            echo 'Platform: linux/amd64'
+            echo 'Passed: non-root startup, HTTP, heartbeat, push, and fresh pull.'
+            echo 'Production was not changed. Safari recovery patches are not included yet.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Container diagnostics and cleanup
+        if: always()
+        shell: bash
+        run: |
+          docker logs --tail 100 sillytavern-ci 2>/dev/null || true
+          docker rm -f sillytavern-ci 2>/dev/null || true
+          docker logout ghcr.io || true
