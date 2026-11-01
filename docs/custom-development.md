@@ -1,6 +1,6 @@
 # 自定义酒馆：断线恢复、网页登录和独立连接
 
-实现基于 SillyTavern 1.19.0，维护分支 `release`。2026-11-01 已通过 GitHub Actions 构建并部署到生产，功能源码提交 `5bcaff679c1c7a25dc8585a95b6d36c98bc405ec`。
+实现基于 SillyTavern 1.19.0，维护分支 `release`。2026-11-01 已通过 GitHub Actions 构建并部署到生产，当前功能源码提交 `9c27cf64bcc9f912038330c76071293b103430c0`。
 
 ## 断线与登录
 
@@ -67,7 +67,7 @@ npm run test:unit --prefix tests
 
 回滚恢复本次备份的镜像及 Compose 挂载，只恢复代码配置；不拿旧数据快照覆盖发布后新聊天。
 
-## 2026-11-01 生产部署记录
+## 2026-11-01 首次生产部署记录
 
 - 构建运行：https://github.com/dhanweb/SillyTavern/actions/runs/41282360941 ，全部镜像步骤成功。
 - 固定镜像：`ghcr.io/dhanweb/sillytavern@sha256:4387e6f1d4f43d8ec29bef13d55e1947da23cc05cba0686d277d9bde730b6cb9`。
@@ -86,4 +86,12 @@ npm run test:unit --prefix tests
 - 模板缓存兼容相对/根相对路径，保留原来的净化、本地化和渲染。扩展脚本和 hooks 仍按原顺序执行，不禁用扩展，不删除预设。
 - 背景、文件夹和占位图元数据并行读取；依然先应用背景文件列表，再应用文件夹数据与渲染。
 - 同一隔离实例在 350 ms 延迟、上下行各 1,000,000 B/s 下：41.590 -> 32.785 秒，约缩短 21%。设置请求 2 -> 1；扩展独立 manifest 和内置 HTML 请求均为 0，浏览器无错误。此为本地 HTTP/1.1 测试，真实手机速度受网络和第三方扩展影响。
-- 27 项自定义测试和 414 项单元测试通过；变更 JS 的 ESLint 与 diff 检查通过。初始化优化的线上发布记录在部署后补充。
+- 27 项自定义测试和 414 项单元测试通过；变更 JS 的 ESLint 与 diff 检查通过。初始化优化已在下述生产版本上线。
+
+### 初始化优化生产发布记录
+
+- 源码 `9c27cf64bcc9f912038330c76071293b103430c0`，构建 https://github.com/dhanweb/SillyTavern/actions/runs/41287363773 ，全部镜像步骤成功。
+- 固定镜像 `ghcr.io/dhanweb/sillytavern@sha256:687d63cb35fc168e955c447dff5e90d69a2e3dda316a4248cd02fb5393a5a1c3`，发布前备份 `/opt/sillytavern/ops-backups/custom-image-20261101T080836Z`。
+- 同浏览器线上刷新：发布前 32.237 秒，发布后 20.773 秒（本次测量缩短约 36%）；发布后第一次登录进入 25.179 秒。不同网络/设备与扩展可能有不同结果。
+- 线上 settings 请求 1 次、独立 manifest 0 次、内置扩展 HTML 0 次；完整初始化无控制台错误，390px 下新增连接按钮单行且无溢出。
+- HTTPS 登录、原生 CSRF、未登录访问限制、两个 300 秒配置和 bootstrap API 验证通过；40 个受保护数据文件与备份一致；Caddy/RustDesk 容器与启动时间保持不变。

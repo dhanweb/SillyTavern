@@ -26,5 +26,7 @@
 - [x] Validate actual browser: no console errors, settings fetch count 2 -> 1, per-extension manifest and built-in HTML requests -> 0.
 - [x] Repeat local fixture measurement with 350 ms latency, 1,000,000 B/s each direction: baseline 41.590 s, final 32.785 s. The fixture uses HTTP/1.1 and excludes the production Tavern Helper extension; this is not a production speed guarantee.
 - [x] Trial modulepreload: no meaningful total improvement (41.308 s). Remove that trial and keep the original activation code.
-- [ ] Confirm all final checks, commit and publish the verified tree.
-- [ ] Build the image on GitHub, back up current production, replace only the pinned tavern image, and verify login/bootstrap/CSRF plus real frontend initialization. Restore code/config on failed probes; never restore old data over new chats.
+- [x] Confirm all final checks, commit and publish the verified tree.
+- [x] Build the image on GitHub, back up current production, replace only the pinned tavern image, and verify login/bootstrap/CSRF plus real frontend initialization. Restore code/config on failed probes; never restore old data over new chats.
+
+Production measurement after successful deployment: 32.237 -> 20.773 seconds in the same browser; one settings request, no separate manifests or built-in extension HTML. Container healthy, authentication/CSRF intact, 40 protected files unchanged, shared services unchanged. See `docs/custom-development.md` for immutable image digest and rollback backup.
