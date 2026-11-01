@@ -1,6 +1,6 @@
 # 自定义酒馆：断线恢复、网页登录和独立连接
 
-实现基于 SillyTavern 1.19.0，开发分支 `feat/reconnect-form-login`。本次已完成本地代码与隔离验证；尚未上传或部署新版本。
+实现基于 SillyTavern 1.19.0，维护分支 `release`。2026-11-01 已通过 GitHub Actions 构建并部署到生产，功能源码提交 `5bcaff679c1c7a25dc8585a95b6d36c98bc405ec`。
 
 ## 断线与登录
 
@@ -43,7 +43,7 @@ npm ci --ignore-scripts --prefix tests
 npm run test:unit --prefix tests
 ```
 
-本次结果：24 项自定义测试、411 项上游单元测试通过；变更文件 ESLint 和 git diff --check 通过。GitHub 镜像构建配置增加了在构建镜像内运行自定义测试的步骤，该新增步骤尚未在 GitHub 执行。
+本次结果：24 项自定义测试、411 项上游单元测试通过；变更文件 ESLint 和 git diff --check 通过。GitHub Actions 已在构建镜像内通过自定义测试、非 root 启动、HTTP、心跳、发布及按摘要重新拉取检查。
 
 完整隔离酒馆测试使用 12 秒等待来缩短验收时间，且只调用本机模拟模型：
 
@@ -59,10 +59,21 @@ npm run test:unit --prefix tests
 
 ## 首次上线顺序
 
-1. 将验证后的源码提交推到 Fork，使用 GitHub Actions 构建并记录镜像摘要；本机尚无 GitHub 命令行写入认证，本次功能未推送。
+1. 将验证后的源码提交推到 Fork，使用 GitHub Actions 构建并记录镜像摘要。当前可通过 GitHub 连接器提交，命令行 Git 负责拉取同步。
 2. 检查线上运行任务，备份活动 Compose、旧 patched 代码与需要保护的数据。
 3. 将酒馆镜像改为新摘要，移除 5 个 `./safari-resume/patched/...` 核心文件及模块挂载，使镜像源码生效。
-4. 保留 config、data、plugins、extensions、backups 等持久数据挂载和共享网络；保留原有用户名密码，配置两个等待时间。
+4. 保留 config、data、plugins、extensions、backups 等持久数据挂载和共享网络；按用户要求设置运行账密，配置两个等待时间。
 5. 只重建酒馆；检查网页登录、HTTPS、CSRF、断线恢复与 API 配置操作。Caddy 和 RustDesk 不重启。
 
 回滚恢复本次备份的镜像及 Compose 挂载，只恢复代码配置；不拿旧数据快照覆盖发布后新聊天。
+
+## 2026-11-01 生产部署记录
+
+- 构建运行：https://github.com/dhanweb/SillyTavern/actions/runs/41282360941 ，全部镜像步骤成功。
+- 固定镜像：`ghcr.io/dhanweb/sillytavern@sha256:4387e6f1d4f43d8ec29bef13d55e1947da23cc05cba0686d277d9bde730b6cb9`。
+- 服务器 `/opt/sillytavern/compose.yaml` 已移除 5 个旧核心源码挂载，保留原有持久数据和共享网络。
+- 回滚备份：`/opt/sillytavern/ops-backups/custom-image-20261101T065212Z`；含旧 Compose、镜像变量、配置、运行数据与旧源码。回滚时恢复代码配置，保留较新的聊天数据。
+- 两个断线等待均为 300 秒；账密只在本地运行配置和服务器配置中，不在仓库或镜像中。
+- 线上新账密 HTML 登录、HTTPS Secure Cookie、未登录 API 拒绝、原生 CSRF、恢复配置和 API 控件均验证通过；390px 实际页面按钮单行，无前端错误。
+- 32 个已有角色、预设、密钥及聊天相关文件与发布前备份逐个比对，内容未变化、无缺失；Caddy 和 RustDesk 容器及启动时间不变。
+- 本次线上检查没有发起付费模型生成；模型断线恢复行为此前由隔离模拟模型验证。真实手机 1Password 填充仍由用户验收。
