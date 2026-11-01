@@ -19,6 +19,7 @@ import { performFuzzySearch } from '/scripts/power-user.js';
 import { StreamingDisplay } from '/scripts/streaming-display.js';
 import { ConnectionManagerRequestService } from '../shared.js';
 import { formatReasoning } from '/scripts/reasoning.js';
+import { INDEPENDENT_EXCLUDES, independentSnapshot, profileCommands } from './independent-profile.js';
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
@@ -27,6 +28,7 @@ const EMPTY = '<Empty>';
 const DEFAULT_SETTINGS = {
     profiles: [],
     selectedProfile: null,
+    bindPresets: false,
 };
 
 // Commands that can record an empty value into the profile
@@ -262,7 +264,7 @@ async function createConnectionProfile(forceName = null) {
     const profile = {
         id,
         mode,
-        exclude: [],
+        exclude: [...INDEPENDENT_EXCLUDES],
     };
 
     await readProfileFromCommands(mode, profile);
@@ -290,7 +292,7 @@ async function createConnectionProfile(forceName = null) {
         }
     });
     const isNameTaken = (n) => extension_settings.connectionManager.profiles.some(p => p.name === n);
-    const suggestedName = getUniqueName(collapseSpaces(`${profile.api ?? ''} ${profile.model ?? ''} - ${profile.preset ?? ''}`), isNameTaken);
+    const suggestedName = getUniqueName(collapseSpaces(`${profile.api ?? ''} ${profile.model ?? ''}`), isNameTaken);
     let name = forceName ?? await callGenericPopup(template, POPUP_TYPE.INPUT, suggestedName);
     // If it's cancelled, it will be false
     if (!name) {
@@ -313,8 +315,7 @@ async function createConnectionProfile(forceName = null) {
         }
     }
 
-    profile.name = String(name);
-    return profile;
+    return independentSnapshot(profile, id, String(name));
 }
 
 /**
@@ -398,7 +399,7 @@ async function applyConnectionProfile(profile) {
     ConnectionManagerSpinner.abort();
 
     const mode = profile.mode;
-    const commands = mode === 'cc' ? CC_COMMANDS : TC_COMMANDS;
+    const commands = profileCommands(mode === 'cc' ? CC_COMMANDS : TC_COMMANDS, extension_settings.connectionManager.bindPresets);
     const spinner = new ConnectionManagerSpinner();
     spinner.start();
 
@@ -707,6 +708,12 @@ export async function init() {
     const container = document.getElementById('rm_api_block');
     const settings = await renderExtensionTemplateAsync(MODULE_NAME, 'settings');
     container.insertAdjacentHTML('afterbegin', settings);
+    const bindPresets = document.getElementById('connection_profile_bind_presets');
+    bindPresets.checked = extension_settings.connectionManager.bindPresets;
+    bindPresets.addEventListener('change', () => {
+        extension_settings.connectionManager.bindPresets = bindPresets.checked;
+        saveSettingsDebounced();
+    });
 
     /** @type {HTMLSelectElement} */
     // @ts-ignore
@@ -766,8 +773,7 @@ export async function init() {
         toastr.success('Connection profile reloaded', '', { timeOut: 1500 });
     });
 
-    const createButton = document.getElementById('create_connection_profile');
-    createButton.addEventListener('click', async () => {
+    const createFromCurrent = async () => {
         const profile = await createConnectionProfile();
         if (!profile) {
             return;
@@ -776,10 +782,13 @@ export async function init() {
         extension_settings.connectionManager.selectedProfile = profile.id;
         saveSettingsDebounced();
         renderConnectionProfiles(profiles);
+        toggleProfileSpecificButtons();
         await renderDetailsContent(detailsContent);
         await eventSource.emit(event_types.CONNECTION_PROFILE_CREATED, profile);
         await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
-    });
+    };
+    document.getElementById('create_connection_profile').addEventListener('click', createFromCurrent);
+    document.getElementById('create_independent_connection_profile').addEventListener('click', createFromCurrent);
 
     const updateButton = document.getElementById('update_connection_profile');
     updateButton.addEventListener('click', async () => {
@@ -789,6 +798,7 @@ export async function init() {
             console.log('No profile selected');
             return;
         }
+        if (!await Popup.show.confirm('更新当前连接配置？', `即将覆盖「${DOMPurify.sanitize(profile.name)}」的已保存参数。如需保留旧配置，请取消并选择“从当前配置新增”。`)) return;
         const oldProfile = structuredClone(profile);
         await updateConnectionProfile(profile);
         await renderDetailsContent(detailsContent);

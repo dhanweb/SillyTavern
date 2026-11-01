@@ -513,7 +513,8 @@ const default_settings = {
     request_image_resolution: '',
     seed: -1,
     n: 1,
-    bind_preset_to_connection: true,
+    bind_preset_to_connection: false,
+    connection_defaults_version: 1,
     extensions: {},
 };
 
@@ -3146,13 +3147,19 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
     await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, generate_data);
 
     const generate_url = '/api/backends/chat-completions/generate';
-    const response = await fetch(generate_url, {
-        method: 'POST',
-        body: JSON.stringify(generate_data),
-        headers: getRequestHeaders(),
-        signal: signal,
-    });
+    const recoveryContext = stream ? await prepareRecoverableGeneration(type, generate_data) : null;
+    const response = recoveryContext
+        ? await fetchRecoverableGeneration(generate_data, recoveryContext, getRequestHeaders, signal)
+        : await fetch(generate_url, {
+            method: 'POST',
+            body: JSON.stringify(generate_data),
+            headers: getRequestHeaders(),
+            signal: signal,
+        });
+    return processRecoverableResponse(type, response, { stream, canMultiSwipe });
+}
 
+export async function processRecoverableResponse(type, response, { stream, canMultiSwipe }) {
     if (!response.ok) {
         tryParseStreamingError(response, await response.text());
         throw new Error(`Got response status ${response.status}`);
@@ -3161,7 +3168,7 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
         const eventStream = getEventSourceStream();
         response.body.pipeThrough(eventStream);
         const reader = eventStream.readable.getReader();
-        return async function* streamData() {
+        const streamData = async function* streamData() {
             let text = '';
             const swipes = [];
             const toolCalls = [];
@@ -3177,9 +3184,9 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
                 if (canMultiSwipe && Array.isArray(parsed?.choices) && parsed?.choices?.[0]?.index > 0) {
                     const swipeIndex = parsed.choices[0].index - 1;
                     // FIXME: state.reasoning should be an array to support multi-swipe
-                    swipes[swipeIndex] = (swipes[swipeIndex] || '') + getStreamingReply(parsed, state, { overrideShowThoughts: false });
+                    swipes[swipeIndex] = (swipes[swipeIndex] || '') + getStreamingReply(parsed, state, { overrideShowThoughts: false, chatCompletionSource: response.recoveryResumeJob?.context.source });
                 } else {
-                    text += getStreamingReply(parsed, state);
+                    text += getStreamingReply(parsed, state, { chatCompletionSource: response.recoveryResumeJob?.context.source });
                 }
 
                 ToolManager.parseToolCalls(toolCalls, parsed, state.toolSignatures);
@@ -3187,6 +3194,8 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
                 yield { text, swipes: swipes, logprobs: parseChatCompletionLogprobs(parsed), toolCalls: toolCalls, state: state };
             }
         };
+        streamData.recoveryResumeJob = response.recoveryResumeJob;
+        return streamData;
     } else {
         const data = await response.json();
 
@@ -4318,6 +4327,7 @@ function migrateChatCompletionSettings(settings) {
  * @param {ChatCompletionSettings} settings Saved settings from backend
  */
 function loadOpenAISettings(data, settings) {
+    migrateConnectionDefaults(settings);
     openai_setting_names = data.openai_setting_names;
     openai_settings = data.openai_settings;
     openai_settings.forEach(function (item, i) {
@@ -7394,3 +7404,7 @@ export function initOpenAI() {
     $('#customize_additional_parameters').on('click', onCustomizeParametersClick);
     $('#openai_proxy_preset').on('change', onProxyPresetChange);
 }
+
+import { prepareRecoverableGeneration } from '../script.js';
+import { fetchGeneration as fetchRecoverableGeneration } from './generation-recovery/browser-transport.js';
+import { migrateConnectionDefaults } from './extensions/connection-manager/independent-profile.js';

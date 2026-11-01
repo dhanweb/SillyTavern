@@ -1,3 +1,4 @@
+import { createGenerationRouter } from './generation-recovery/server-jobs.js';
 // native node modules
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,7 +44,8 @@ import {
 } from './users.js';
 
 import getWebpackServeMiddleware from './middleware/webpack-serve.js';
-import basicAuthMiddleware from './middleware/basicAuth.js';
+import basicAuthMiddleware, { verifyBasicCredentials, basicCredentialVersion } from './middleware/basicAuth.js';
+import { createAccessGate } from './middleware/accessLogin.js';
 import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
 import multerMonkeyPatch from './middleware/multerMonkeyPatch.js';
@@ -138,7 +140,8 @@ if (corsEnabled) {
     app.use(cors(corsOptions));
 }
 
-if (cliArgs.listen && cliArgs.basicAuthMode) {
+const formLoginEnabled = cliArgs.listen && cliArgs.basicAuthMode && getConfigValue('accessLogin.enabled', true, 'boolean');
+if (cliArgs.listen && cliArgs.basicAuthMode && !formLoginEnabled) {
     app.use(basicAuthMiddleware);
 }
 
@@ -148,6 +151,17 @@ if (cliArgs.whitelistMode) {
 }
 
 app.use(hostWhitelistMiddleware);
+
+if (formLoginEnabled) {
+    app.use(createAccessGate({
+        authenticate: verifyBasicCredentials,
+        credentialVersion: basicCredentialVersion,
+        html: fs.readFileSync(path.join(serverDirectory, 'public/access-login.html'), 'utf8'),
+        idleMs: Number(getConfigValue('accessLogin.disconnectedTimeoutSeconds', 300)) * 1000,
+    }));
+} else {
+    app.post('/access/session', (_, response) => response.json({ enabled: false }));
+}
 
 if (cliArgs.listen) {
     app.use(accessLoggerMiddleware());
@@ -275,6 +289,15 @@ app.get('/version', async function (_, response) {
 });
 
 redirectDeprecatedEndpoints(app);
+const recoveryTimeout = Number(getConfigValue('generationRecovery.disconnectedTimeoutSeconds', 300));
+if (!Number.isFinite(recoveryTimeout) || recoveryTimeout < 1 || recoveryTimeout > 86400) {
+    throw new Error('generationRecovery.disconnectedTimeoutSeconds must be between 1 and 86400 seconds');
+}
+app.use('/api/generation-recovery', createGenerationRouter(express, {
+    enabled: getConfigValue('generationRecovery.enabled', true, 'boolean'),
+    graceMs: recoveryTimeout * 1000,
+    readWaitMs: Math.min(10000, recoveryTimeout * 1000 / 3),
+}));
 setupPrivateEndpoints(app);
 
 /**

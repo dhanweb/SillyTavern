@@ -3632,6 +3632,12 @@ class StreamingProcessor {
         } else {
             await saveReply({ type: this.type, getMessage: text, fromStreaming: true });
             messageId = chat.length - 1;
+            if (this.recoveryResumeJob) {
+                chat[messageId].extra ??= {};
+                chat[messageId].extra.generation_recovery_job = this.recoveryResumeJob.id;
+                chat[messageId].extra.api = this.recoveryResumeJob.context.source;
+                chat[messageId].extra.model = this.recoveryResumeJob.context.model;
+            }
             await this.#checkDomElements(messageId, continueOnReasoning);
             this.markUIGenStarted();
         }
@@ -3806,6 +3812,12 @@ class StreamingProcessor {
     }
 
     async onFinishStreaming(messageId, text) {
+        if (this.recoveryResumeJob && chat[messageId]) {
+            chat[messageId].extra ??= {};
+            chat[messageId].extra.generation_recovery_done = this.recoveryResumeJob.id;
+            chat[messageId].extra.generation_recovery_status = this.recoveryResumeJob.state;
+            if (['timedout', 'interrupted', 'failed'].includes(this.recoveryResumeJob.state)) toastr.warning('生成连接中断或断线等待结束，已保留收到的部分回复。');
+        }
         await this.finalizeIntermediaryMessage(messageId, text, { unlockUI: true });
 
         const isAborted = this.abortController.signal.aborted;
@@ -3813,11 +3825,13 @@ class StreamingProcessor {
             return await swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: chat.length - 1 });
         }
         await saveChatConditional();
+        if (this.recoveryResumeJob) await recoveryAcknowledge(this.recoveryResumeJob, getRequestHeaders);
 
         playMessageSound();
     }
 
     onErrorStreaming() {
+        if (this.recoveryResumeJob) void recoveryDiscardGeneration(this.recoveryResumeJob, getRequestHeaders);
         this.abortController.abort();
         this.isStopped = true;
 
@@ -4288,6 +4302,7 @@ function removeLastMessage() {
  * @returns {Promise<any>} Returns a promise that resolves when the text is done generating.
  */
 export async function Generate(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {
+    if (!dryRun && type !== 'quiet' && !selected_group && await recoveryRecoverCurrent({ guard: true })) return;
     console.log('Generate entered');
     setGenerationProgress(0);
     generation_started = new Date();
@@ -5391,6 +5406,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
             }
 
             streamingProcessor.generator = await sendStreamingRequest(type, generate_data, { jsonSchema });
+            streamingProcessor.recoveryResumeJob = streamingProcessor.generator?.recoveryResumeJob;
 
             hideSwipeButtons();
             let getMessage = await streamingProcessor.generate();
@@ -12597,3 +12613,100 @@ jQuery(async function () {
         }
     });
 });
+
+import { snapshot as recoverySnapshot, restoreBaseline as recoveryRestoreBaseline } from './scripts/generation-recovery/shared-state.js';
+import { pendingGenerations as recoveryPendingGenerations, isActiveGeneration as recoveryIsActive, acknowledgeGeneration as recoveryAcknowledge, discardGeneration as recoveryDiscardGeneration, reopenGeneration as recoveryReopenGeneration } from './scripts/generation-recovery/browser-transport.js';
+import { processRecoverableResponse } from './scripts/openai.js';
+import { getRecoveryConfig } from './scripts/generation-recovery/browser-transport.js';
+
+// Recover the original provider stream without issuing another model request.
+let recoveryResumeReady = false;
+let recoveryRecovering = false;
+let recoveryRetryTimer;
+const recoveryConflictWarnings = new Set();
+
+export async function prepareRecoverableGeneration(type, payload) {
+    if (selected_group || !characters[this_chid]?.chat || !['normal', 'regenerate', 'swipe', 'continue'].includes(type) || payload.stream !== true || (payload.n ?? 1) !== 1 || payload.tools?.length || power_user.auto_swipe) return null;
+    const recoveryConfig = await getRecoveryConfig(getRequestHeaders);
+    if (!recoveryConfig.enabled) return null;
+    await saveChatConditional();
+    return {
+        graceMs: recoveryConfig.graceMs,
+        avatar: characters[this_chid].avatar,
+        chatId: characters[this_chid].chat,
+        type, source: payload.chat_completion_source, model: payload.model,
+        started: generation_started.toISOString(),
+        base: await recoverySnapshot(chat),
+        continueMessage: streamingProcessor?.continueMessage ?? '',
+        promptReasoning: JSON.parse(JSON.stringify(streamingProcessor?.promptReasoning ?? {})),
+        forceName: streamingProcessor?.force_name2 ?? false,
+    };
+}
+
+async function recoveryRecoverCurrent({ guard = false } = {}) {
+    if (!recoveryResumeReady || recoveryRecovering || selected_group || !characters[this_chid]?.chat || (!guard && is_send_press)) return false;
+    recoveryRecovering = true;
+    let processor;
+    try {
+        const jobs = await recoveryPendingGenerations(getRequestHeaders);
+        const character = characters[this_chid];
+        const job = jobs.find(item => item.context.avatar === character.avatar && item.context.chatId === character.chat && !recoveryIsActive(item.id));
+        if (!job) return false;
+        const result = await recoveryRestoreBaseline(chat, job.context, job.id);
+        if (result === 'saved') { await recoveryAcknowledge(job, getRequestHeaders);return false; }
+        if (result === 'conflict') {
+            if (!recoveryConflictWarnings.has(job.id)) {
+                recoveryConflictWarnings.add(job.id);
+                toastr.warning('有一条断线回复已缓存，但聊天已经修改。为避免覆盖，未自动恢复；点击此提示可下载回复。', '断线回复待处理', {
+                    timeOut: 15000, onclick: () => recoveryDownloadReply(job),
+                });
+            }
+            return guard;
+        }
+        const reasoning = new PromptReasoning();Object.assign(reasoning, job.context.promptReasoning ?? {});
+        generation_started = new Date(job.context.started);
+        processor = new StreamingProcessor(job.context.type, job.context.forceName, generation_started, job.context.continueMessage ?? '', reasoning);
+        processor.recoveryResumeJob = job;
+        if (job.context.type === 'continue') processor.firstMessageText = '';
+        // Claim the cached response before changing the visible chat or blocking input.
+        const response = await recoveryReopenGeneration(job, getRequestHeaders, processor.abortController.signal);
+        if (characters[this_chid]?.avatar !== job.context.avatar || characters[this_chid]?.chat !== job.context.chatId) return true;
+        processor.generator = await processRecoverableResponse(job.context.type, response, { stream: true, canMultiSwipe: false });
+        streamingProcessor = processor;is_send_press = true;
+        await printMessages();deactivateSendButtons();
+        toastr.info('正在接回刚才的回复，不会再次请求模型。', '恢复生成', { timeOut: 3000 });
+        let text = await processor.generate();
+        if (job.context.type === 'continue') text = (job.context.continueMessage ?? '') + text;
+        if (processor.isFinished && !processor.isStopped) await processor.onFinishStreaming(processor.messageId, text);
+        else await saveChatConditional();
+        return true;
+    } catch (error) {
+        if (error.status === 409) {
+            if (guard) toastr.info('另一页面正在接收这轮回复，请稍后再发送。');
+            clearTimeout(recoveryRetryTimer);
+            recoveryRetryTimer = setTimeout(() => { void recoveryRecoverCurrent(); }, 21000);
+            return guard;
+        }
+        console.warn('Generation recovery unavailable', error.status ?? error.name);
+        if (guard) toastr.warning('暂时无法确认上一轮回复状态，请稍后再试，避免重复请求。');
+        return guard;
+    } finally {
+        if (processor && streamingProcessor === processor) { streamingProcessor = null;unblockGeneration(); }
+        recoveryRecovering = false;
+    }
+}
+
+async function recoveryDownloadReply(job) {
+    try {
+        const response = await recoveryReopenGeneration(job, getRequestHeaders, new AbortController().signal);
+        const generator = await processRecoverableResponse(job.context.type, response, { stream: true, canMultiSwipe: false });
+        let text = '';for await (const part of generator()) text = part.text;
+        const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+        const link = document.createElement('a');link.href = url;link.download = '断线回复-' + job.id + '.txt';link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch { toastr.error('暂时无法读取缓存回复，请稍后再试。'); }
+}
+
+eventSource.on(event_types.APP_READY, () => { recoveryResumeReady = true;void recoveryRecoverCurrent(); });
+eventSource.on(event_types.CHAT_CHANGED, () => { if (recoveryResumeReady) void recoveryRecoverCurrent(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void recoveryRecoverCurrent(); });

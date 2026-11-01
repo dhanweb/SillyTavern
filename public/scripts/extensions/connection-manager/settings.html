@@ -17,5 +17,13 @@
         <i id="reload_connection_profile" class="menu_button fa-solid fa-recycle" title="Reload a connection profile" data-i18n="[title]Reload a connection profile"></i>
         <i id="delete_connection_profile" class="menu_button fa-solid fa-trash-can" title="Delete a connection profile" data-i18n="[title]Delete a connection profile"></i>
     </div>
+    <div class="connection_profile_actions">
+        <button id="create_independent_connection_profile" type="button" class="menu_button">从当前配置新增</button>
+        <label class="checkbox_label" for="connection_profile_bind_presets">
+            <input id="connection_profile_bind_presets" type="checkbox">
+            <span>切换连接时同时切换预设</span>
+        </label>
+    </div>
+    <small>新增会独立保存当前 API、地址、模型及所选密钥，不绑定生成预设或提示词模板。修改后需保存才会更新所选连接。</small>
     <div id="connection_profile_details_content" class="hidden"></div>
 </div>

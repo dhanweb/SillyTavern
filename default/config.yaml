@@ -68,6 +68,15 @@ whitelist:
 whitelistDockerHosts: true
 # Toggle basic authentication for endpoints
 basicAuthMode: false
+# Use an HTML form with the same credentials instead of the browser auth dialog.
+accessLogin:
+  enabled: true
+  # Connected browsers send heartbeats; expire only after contact stops.
+  disconnectedTimeoutSeconds: 300
+# Preserve eligible streaming generations when the browser disconnects.
+generationRecovery:
+  enabled: true
+  disconnectedTimeoutSeconds: 300
 # Basic authentication credentials
 basicAuthUser:
   username: "user"

@@ -4903,6 +4903,7 @@
                         <small id="version_display"></small>
                     </div>
                     <div name="UserSettingsRowTwo" class="flex-container flexFlowRow">
+                        <button id="access_logout_button" type="button" class="menu_button" hidden>退出酒馆登录</button>
                         <div id="account_controls" class="flex-container">
                             <div id="account_button" class="margin0 menu_button_icon menu_button">
                                 <i class="fa-fw fa-solid fa-user-shield"></i>
@@ -8216,6 +8217,7 @@
     <script type="module" src="lib/eventemitter.js"></script>
     <script type="module" src="scripts/i18n.js"></script>
     <script type="module" src="script.js"></script>
+    <script type="module" src="scripts/access-session.js"></script>
     <script>
         window.addEventListener('load', (event) => {
             const documentHeight = () => {
