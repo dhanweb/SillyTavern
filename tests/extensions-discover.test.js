@@ -60,4 +60,18 @@ describe('extensions discover', () => {
         expect(names).toContain('third-party/Valid-Extension');
         expect(names).not.toContain('third-party/Deleted-Husk');
     });
+
+    test('bootstrap batches manifests and only public built-in HTML, preserving the ordinary discovery response', async () => {
+        fs.writeFileSync(path.join(userExtensionsDir, 'Valid-Extension', 'private.html'), 'must not batch third-party files');
+        const response = await fetch(`${baseUrl}/discover?include=bootstrap`);
+        expect(response.status).toBe(200);
+        const data = await response.json();
+        expect(data.extensions.map(x => x.name)).toContain('third-party/Valid-Extension');
+        expect(data.manifests['third-party/Valid-Extension'].display_name).toBe('Valid');
+        expect(data.templates['/scripts/extensions/connection-manager/settings.html']).toContain('create_independent_connection_profile');
+        expect(data.templates['/scripts/extensions/quick-reply/html/settings.html']).toContain('qr--');
+        expect(Object.keys(data.templates).some(key => key.includes('third-party'))).toBe(false);
+        expect(Object.values(data.templates).join('')).not.toContain('must not batch third-party files');
+        expect(Array.isArray(await (await fetch(`${baseUrl}/discover`)).json())).toBe(true);
+    });
 });

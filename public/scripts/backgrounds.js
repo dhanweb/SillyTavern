@@ -706,11 +706,21 @@ function renderChatBackgrounds(backgrounds) {
 }
 
 export async function getBackgrounds() {
-    const response = await fetch('/api/backgrounds/all', {
+    const backgroundsRequest = fetch('/api/backgrounds/all', {
         method: 'POST',
         headers: getRequestHeaders(),
         body: JSON.stringify({}),
     });
+    const foldersRequest = fetch('/api/backgrounds/folders', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({}),
+    }).catch(error => {
+        console.error('Error loading folders:', error);
+        return { ok: false };
+    });
+    const metadataRequest = preloadImageMetadata();
+    const [response, foldersResponse] = await Promise.all([backgroundsRequest, foldersRequest]);
     if (response.ok) {
         const { images, config } = await response.json();
         Object.assign(THUMBNAIL_CONFIG, config);
@@ -723,9 +733,7 @@ export async function getBackgrounds() {
         }
 
         // Load folders first so getFilteredImages() works correctly in folder view
-        await loadFolders();
-
-        await preloadImageMetadata();
+        await Promise.all([loadFolders(foldersResponse), metadataRequest]);
 
         // Render only filtered images if inside a folder, otherwise all
         renderSystemBackgrounds(getFilteredImages());
@@ -761,9 +769,9 @@ async function preloadImageMetadata() {
 /**
  * Loads folder data from the server (separate from image loading).
  */
-async function loadFolders() {
+async function loadFolders(prefetchedResponse) {
     try {
-        const response = await fetch('/api/backgrounds/folders', {
+        const response = prefetchedResponse ?? await fetch('/api/backgrounds/folders', {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({}),

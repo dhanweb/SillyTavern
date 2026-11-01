@@ -2,7 +2,7 @@ import { Popper } from '../lib.js';
 
 import { eventSource, event_types, saveSettings, saveSettingsDebounced, getRequestHeaders, animation_duration, CLIENT_VERSION } from '../script.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from './popup.js';
-import { renderTemplate, renderTemplateAsync } from './templates.js';
+import { primeTemplateCache, renderTemplate, renderTemplateAsync } from './templates.js';
 import { delay, deleteValueByPath, equalsIgnoreCaseAndAccents, escapeHtml, isSubsetOf, sanitizeSelector, setValueByPath, versionCompare } from './utils.js';
 import { getContext } from './st-context.js';
 import { isAdmin } from './user.js';
@@ -293,21 +293,21 @@ function getNameSelector(name, { prefix = 'third-party' } = {}) {
 
 /**
  * Discovers extensions from the API.
- * @returns {Promise<{name: string, type: string}[]>}
+ * @returns {Promise<{extensions: {name: string, type: string}[], manifests?: object, templates?: object}>}
  */
 async function discoverExtensions() {
     try {
-        const response = await fetch('/api/extensions/discover');
+        const response = await fetch('/api/extensions/discover?include=bootstrap');
 
         if (response.ok) {
-            const extensions = await response.json();
-            return extensions;
+            const data = await response.json();
+            return Array.isArray(data) ? { extensions: data } : data;
         } else {
-            return [];
+            return { extensions: [] };
         }
     } catch (err) {
         console.error(err);
-        return [];
+        return { extensions: [] };
     }
 }
 
@@ -1792,10 +1792,12 @@ export async function loadExtensionSettings(settings, versionChanged, enableAuto
 
     // Activate offline extensions
     await eventSource.emit(event_types.EXTENSIONS_FIRST_LOAD);
-    const extensions = await discoverExtensions();
+    const discovery = await discoverExtensions();
+    const extensions = discovery.extensions;
     extensionNames = extensions.map(x => x.name);
     extensionTypes = Object.fromEntries(extensions.map(x => [x.name, x.type]));
-    manifests = await getManifests(extensionNames);
+    manifests = discovery.manifests ?? await getManifests(extensionNames);
+    primeTemplateCache(discovery.templates ?? {});
 
     // An extension without a loadable manifest cannot be used: drop it so state queries
     // and the extensions list do not report a ghost entry (e.g. leftover folder on disk)

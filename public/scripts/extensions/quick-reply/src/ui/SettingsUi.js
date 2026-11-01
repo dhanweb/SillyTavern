@@ -4,6 +4,7 @@ import { log, warn } from '../../index.js';
 import { QuickReply } from '../QuickReply.js';
 import { QuickReplySet } from '../QuickReplySet.js';
 import { QuickReplySettings } from '../QuickReplySettings.js';
+import { takePreloadedTemplate } from '../../../../templates.js';
 
 export class SettingsUi {
     /** @type {QuickReplySettings} */ settings;
@@ -51,15 +52,19 @@ export class SettingsUi {
     }
     async render() {
         if (!this.dom) {
-            const response = await fetch('/scripts/extensions/quick-reply/html/settings.html', { cache: 'no-store' });
-            if (response.ok) {
-                this.template = document.createRange().createContextualFragment(await response.text()).querySelector('#qr--settings');
-                // @ts-ignore
-                this.dom = this.template.cloneNode(true);
-                this.prepareDom();
-            } else {
-                warn('failed to fetch settings template');
+            let content = takePreloadedTemplate('/scripts/extensions/quick-reply/html/settings.html');
+            if (content === undefined) {
+                const response = await fetch('/scripts/extensions/quick-reply/html/settings.html', { cache: 'no-store' });
+                if (!response.ok) {
+                    warn('failed to fetch settings template');
+                    return this.dom;
+                }
+                content = await response.text();
             }
+            this.template = document.createRange().createContextualFragment(content).querySelector('#qr--settings');
+            // @ts-ignore
+            this.dom = this.template.cloneNode(true);
+            this.prepareDom();
         }
         return this.dom;
     }

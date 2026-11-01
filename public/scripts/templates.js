@@ -6,6 +6,26 @@ import { applyLocale } from './i18n.js';
  * @description Cache for Handlebars templates.
  */
 const TEMPLATE_CACHE = new Map();
+const PRELOADED_CONTENT = new Map();
+
+/** Seed raw public templates; their normal render path still sanitizes and localizes. */
+export function primeTemplateCache(templates) {
+    for (const [url, content] of Object.entries(templates)) {
+        if (!url.startsWith('/scripts/extensions/') || url.includes('/third-party/') || !url.endsWith('.html') || typeof content !== 'string') continue;
+        // renderExtensionTemplate uses a relative key; direct callers use a root-relative key.
+        const template = TEMPLATE_CACHE.get(url) ?? TEMPLATE_CACHE.get(url.slice(1)) ?? Handlebars.compile(content);
+        TEMPLATE_CACHE.set(url, template);
+        TEMPLATE_CACHE.set(url.slice(1), template);
+        PRELOADED_CONTENT.set(url, content);
+    }
+}
+
+/** Quick Reply uses raw markup; consume its fresh bootstrap copy only once. */
+export function takePreloadedTemplate(url) {
+    const content = PRELOADED_CONTENT.get(url);
+    PRELOADED_CONTENT.delete(url);
+    return content;
+}
 
 /**
  * Loads a URL content using XMLHttpRequest synchronously.

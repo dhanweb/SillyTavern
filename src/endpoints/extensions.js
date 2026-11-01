@@ -8,6 +8,7 @@ import { CheckRepoActions, default as simpleGit } from 'simple-git';
 import { PUBLIC_DIRECTORIES } from '../constants.js';
 import { color, getConfigValue, isValidUrl } from '../util.js';
 import { createGitClient } from '../git/client.js';
+import { extensionBootstrap } from '../extension-bootstrap.js';
 
 const gitBackend = getConfigValue('git.backend', 'auto');
 
@@ -530,5 +531,13 @@ router.get('/discover', function (request, response) {
     const allExtensions = [...builtInExtensions, ...userExtensions, ...globalExtensions];
     console.debug('Extensions available for', request.user.profile.handle, allExtensions);
 
+    if (request.query.include === 'bootstrap') {
+        response.set('Cache-Control', 'no-store');
+        return response.send(extensionBootstrap(allExtensions, {
+            system: PUBLIC_DIRECTORIES.extensions,
+            local: request.user.directories.extensions,
+            global: PUBLIC_DIRECTORIES.globalExtensions,
+        }));
+    }
     return response.send(allExtensions);
 });
