@@ -163,7 +163,7 @@ export function createGenerationRouter(express, options = {}) {
     router.post('/jobs', wrap(async (req, res) => {
         if (options.enabled === false) throw fail(409, 'Generation recovery is disabled');
         const { id, context, payload, consumer } = req.body ?? {};
-        if (!['normal', 'regenerate', 'swipe', 'continue'].includes(context?.type) || !context?.base || payload?.stream !== true || (payload.n ?? 1) !== 1 || payload.tools?.length) throw fail(400, 'This generation is not eligible for reconnect recovery');
+        if (!['normal', 'regenerate', 'swipe', 'continue'].includes(context?.type) || !context?.base || payload?.stream !== true || (payload.n ?? 1) !== 1) throw fail(400, 'This generation is not eligible for reconnect recovery');
         if (typeof consumer !== 'string' || !consumer || consumer.length > 100) throw fail(400, 'Invalid receiver');
         jobs.key(req.user.directories.root, id);
         let existing;

@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { GenerationJobs } from '../../src/generation-recovery/server-jobs.js';
+import express from 'express';
+import { createGenerationRouter, GenerationJobs } from '../../src/generation-recovery/server-jobs.js';
+import { fingerprint } from '../../public/scripts/generation-recovery/shared-state.js';
 
 const id = 'ba69d0b3-d531-4d67-b994-40c4d9b39ea5';
 const context = { avatar: 'Test.png', chatId: 'test-chat', type: 'normal', base: { length: 1, hash: 'a', prefixHash: 'b', last: {} } };
@@ -104,4 +107,95 @@ test('an interrupted upstream stream keeps its received prefix and reports failu
     const result=await jobs.read(root,id,0,'page');
     assert.equal(result.state,'failed');assert.equal(Buffer.from(result.chunk,'base64').toString(),'received prefix');
     assert.ok(result.error);assert.equal(result.done,true);
+});
+
+test('router accepts streaming chat requests with function tools, buffers tool_calls, and acks after done mark', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'st-tools-'));
+    const chatsDir = path.join(root, 'chats');
+    const charDir = path.join(chatsDir, 'Test');
+    await fs.mkdir(charDir, { recursive: true });
+    const chatFilePath = path.join(charDir, 'test-chat.jsonl');
+    const header = { user_name: 'User', character_name: 'Test' };
+    const initialMessages = [{ name: 'User', is_user: true, mes: 'hello' }];
+    await fs.writeFile(chatFilePath, [header, ...initialMessages].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+    const base = {
+        length: initialMessages.length,
+        hash: await fingerprint(initialMessages),
+        prefixHash: await fingerprint([]),
+        last: initialMessages[0],
+    };
+    const sseBody = [
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"actual_content","arguments":"{\\"content\\":\\"hi\\"}"}}]}}]}\n\n',
+        'data: [DONE]\n\n',
+    ].join('');
+
+    let upstreamCalls = 0;
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+        req.user = { directories: { root, chats: chatsDir } };
+        next();
+    });
+    app.post('/api/backends/chat-completions/generate', (_req, res) => {
+        upstreamCalls++;
+        res.setHeader('content-type', 'text/event-stream');
+        res.write(sseBody.slice(0, 60));
+        setTimeout(() => { res.end(sseBody.slice(60)); }, 20);
+    });
+    app.use('/api/generation-recovery', createGenerationRouter(express, { graceMs: 2000, leaseMs: 30, readWaitMs: 10 }));
+
+    const server = http.createServer(app);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    t.after(async () => {
+        await new Promise(resolve => server.close(resolve));
+        await fs.rm(root, { recursive: true, force: true });
+    });
+
+    const urlBase = `http://127.0.0.1:${port}/api/generation-recovery`;
+    const jobId = '11111111-2222-4333-8444-555555555555';
+    const createRes = await fetch(`${urlBase}/jobs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+            id: jobId,
+            consumer: 'phone-a',
+            context: { avatar: 'Test.png', chatId: 'test-chat', type: 'normal', base },
+            payload: {
+                stream: true,
+                n: 1,
+                tools: [{ type: 'function', function: { name: 'actual_content', parameters: { type: 'object' } } }],
+            },
+        }),
+    });
+    assert.equal(createRes.status, 200);
+    await delay(60);
+
+    let offset = 0;
+    let combined = '';
+    let readJson;
+    for (let i = 0; i < 20; i++) {
+        const readRes = await fetch(`${urlBase}/jobs/${jobId}/read?offset=${offset}&consumer=phone-b`);
+        assert.equal(readRes.status, 200);
+        readJson = await readRes.json();
+        combined += Buffer.from(readJson.chunk, 'base64').toString();
+        offset = readJson.next;
+        if (readJson.done) break;
+        await delay(10);
+    }
+    assert.equal(readJson.state, 'complete');
+    assert.equal(combined, sseBody);
+    assert.equal(upstreamCalls, 1);
+
+    const savedMessages = [
+        ...initialMessages,
+        { name: 'Test', is_user: false, mes: 'hi', extra: { generation_recovery_done: jobId } },
+    ];
+    await fs.writeFile(chatFilePath, [header, ...savedMessages].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+    const ackRes = await fetch(`${urlBase}/jobs/${jobId}/ack`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(ackRes.status, 200);
+    const listRes = await fetch(`${urlBase}/jobs`);
+    assert.deepEqual(await listRes.json(), []);
 });

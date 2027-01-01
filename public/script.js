@@ -5424,7 +5424,9 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
             const isStreamFinished = streamingProcessor && !streamingProcessor.isStopped && streamingProcessor.isFinished;
             const isStreamWithToolCalls = streamingProcessor && Array.isArray(streamingProcessor.toolCalls) && streamingProcessor.toolCalls.length;
-            if (canPerformToolCalls && isStreamFinished && isStreamWithToolCalls) {
+            const recoveryJob = streamingProcessor?.recoveryResumeJob;
+            const recoveryStreamComplete = !recoveryJob || recoveryJob.state === 'complete';
+            if (canPerformToolCalls && isStreamFinished && isStreamWithToolCalls && recoveryStreamComplete) {
                 const lastMessage = chat[chat.length - 1];
                 const hasToolCalls = ToolManager.hasToolCalls(streamingProcessor.toolCalls);
                 const shouldDeleteMessage = type !== 'swipe' && ['', '...'].includes(lastMessage?.mes) && !lastMessage?.extra?.reasoning && ['', '...'].includes(streamingProcessor?.result);
@@ -5441,6 +5443,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
                         if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
                             ToolManager.showToolCallError(invocationResult.errors);
                         }
+                        await completeRecoveryJobOnLatestMessage(recoveryJob);
                         unblockGeneration(type);
                         streamingProcessor = null;
                         return;
@@ -5449,6 +5452,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
                     streamingProcessor = null;
                     depth = depth + 1;
                     await ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                    await completeRecoveryJobOnLatestMessage(recoveryJob);
                     return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth }, dryRun);
                 }
             }
@@ -12627,7 +12631,7 @@ let recoveryRetryTimer;
 const recoveryConflictWarnings = new Set();
 
 export async function prepareRecoverableGeneration(type, payload) {
-    if (selected_group || !characters[this_chid]?.chat || !['normal', 'regenerate', 'swipe', 'continue'].includes(type) || payload.stream !== true || (payload.n ?? 1) !== 1 || payload.tools?.length || power_user.auto_swipe) return null;
+    if (selected_group || !characters[this_chid]?.chat || !['normal', 'regenerate', 'swipe', 'continue'].includes(type) || payload.stream !== true || (payload.n ?? 1) !== 1 || power_user.auto_swipe) return null;
     const recoveryConfig = await getRecoveryConfig(getRequestHeaders);
     if (!recoveryConfig.enabled) return null;
     await saveChatConditional();
@@ -12642,6 +12646,20 @@ export async function prepareRecoverableGeneration(type, payload) {
         promptReasoning: JSON.parse(JSON.stringify(streamingProcessor?.promptReasoning ?? {})),
         forceName: streamingProcessor?.force_name2 ?? false,
     };
+}
+
+async function completeRecoveryJobOnLatestMessage(job) {
+    if (!job) return;
+    const latest = chat.at(-1);
+    if (latest) {
+        latest.extra ??= {};
+        latest.extra.generation_recovery_done = job.id;
+        latest.extra.generation_recovery_status = job.state;
+        await saveChatConditional();
+        await recoveryAcknowledge(job, getRequestHeaders);
+    } else {
+        await recoveryDiscardGeneration(job, getRequestHeaders);
+    }
 }
 
 async function recoveryRecoverCurrent({ guard = false } = {}) {
@@ -12678,8 +12696,41 @@ async function recoveryRecoverCurrent({ guard = false } = {}) {
         toastr.info('正在接回刚才的回复，不会再次请求模型。', '恢复生成', { timeOut: 3000 });
         let text = await processor.generate();
         if (job.context.type === 'continue') text = (job.context.continueMessage ?? '') + text;
-        if (processor.isFinished && !processor.isStopped) await processor.onFinishStreaming(processor.messageId, text);
-        else await saveChatConditional();
+        if (processor.isFinished && !processor.isStopped) {
+            const hasRecoveredToolCalls =
+                job.state === 'complete'
+                && ToolManager.canPerformToolCalls(job.context.type)
+                && Array.isArray(processor.toolCalls)
+                && processor.toolCalls.length > 0
+                && ToolManager.hasToolCalls(processor.toolCalls);
+            if (hasRecoveredToolCalls) {
+                const lastMessage = chat[chat.length - 1];
+                const shouldDeleteMessage = job.context.type !== 'swipe' && ['', '...'].includes(lastMessage?.mes) && !lastMessage?.extra?.reasoning && ['', '...'].includes(processor.result);
+                if (shouldDeleteMessage) await deleteLastMessage();
+                else await processor.finalizeIntermediaryMessage(processor.messageId, text, { unlockUI: false });
+                const invocationResult = await ToolManager.invokeFunctionTools(processor.toolCalls, {
+                    reasoningText: processor.reasoningHandler.reasoning,
+                });
+                const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
+                if (shouldStopGeneration) {
+                    if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
+                        ToolManager.showToolCallError(invocationResult.errors);
+                    }
+                    await completeRecoveryJobOnLatestMessage(job);
+                    playMessageSound();
+                } else {
+                    await ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                    await completeRecoveryJobOnLatestMessage(job);
+                    streamingProcessor = null;
+                    processor = null;
+                    unblockGeneration();
+                    recoveryRecovering = false;
+                    void Generate('normal', { depth: 1 });
+                }
+            } else {
+                await processor.onFinishStreaming(processor.messageId, text);
+            }
+        } else await saveChatConditional();
         return true;
     } catch (error) {
         if (error.status === 409) {
@@ -12701,7 +12752,29 @@ async function recoveryDownloadReply(job) {
     try {
         const response = await recoveryReopenGeneration(job, getRequestHeaders, new AbortController().signal);
         const generator = await processRecoverableResponse(job.context.type, response, { stream: true, canMultiSwipe: false });
-        let text = '';for await (const part of generator()) text = part.text;
+        let text = '';
+        let toolCalls = [];
+        for await (const part of generator()) {
+            text = part.text;
+            if (Array.isArray(part.toolCalls) && part.toolCalls.length) toolCalls = part.toolCalls;
+        }
+        if (!text && toolCalls.length) {
+            const extracted = [];
+            for (const call of toolCalls) {
+                const rawArgs = call?.function?.arguments;
+                if (typeof rawArgs === 'string') {
+                    try {
+                        const parsed = JSON.parse(rawArgs);
+                        if (typeof parsed?.content === 'string') {
+                            extracted.push(parsed.content);
+                            continue;
+                        }
+                    } catch { /* Fall back to raw tool call JSON. */ }
+                }
+                extracted.push(JSON.stringify(call, null, 2));
+            }
+            text = extracted.join('\n\n');
+        }
         const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
         const link = document.createElement('a');link.href = url;link.download = '断线回复-' + job.id + '.txt';link.click();
         setTimeout(() => URL.revokeObjectURL(url), 30000);
